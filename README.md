@@ -47,6 +47,43 @@ Ogg.packets pages                         (* logical packets, reassembled *)
 Ogg.checkCrc (hd pages)                   (* true if the stored CRC matches *)
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+builds synthetic Ogg pages in memory, segments them out of a byte stream,
+parses their headers, verifies each page's CRC-32, and reassembles logical
+packets -- including one that spans a page boundary via the 255-byte lacing
+continuation rule (output is byte-identical under MLton and Poly/ML):
+
+```
+Ogg capture pattern: "OggS"
+
+Segmenting a synthetic byte stream:
+  pages found = 4
+
+Parsed headers:
+  serial=1001 seq=0 granule=0 lacing=[5,3] begin=true end=false cont=false
+  serial=1001 seq=1 granule=100 lacing=[4] begin=false end=true cont=false
+  serial=2002 seq=0 granule=0 lacing=[255] begin=true end=false cont=false
+  serial=2002 seq=1 granule=500 lacing=[8] begin=false end=true cont=true
+
+CRC check (each page's stored CRC recomputed and compared):
+  checkCrc = true
+  checkCrc = true
+  checkCrc = true
+  checkCrc = true
+
+Pages for serial 1001: count = 2
+
+Packets reassembled from serial 1001 (two short packets, no continuation):
+  "OggEx" (5 bytes)
+  "!!!" (3 bytes)
+  "Done" (4 bytes)
+
+Packets reassembled from serial 2002 (one packet spanning two pages via a 255-byte lacing continuation):
+  263 bytes
+```
+
 ## Scope and limitations
 
 - **Container framing only.** This separates Ogg pages and reassembles logical
@@ -89,6 +126,8 @@ lib/github.com/sjqtentacles/sml-ogg/
   ogg.sig
   ogg.sml      OggS page scanning, header parsing, packet reassembly, CRC-32
   ogg.mlb
+examples/
+  demo.sml     synthetic pages: segment, parseHeader, CRC, packet reassembly
 test/
   test.sml     capture pattern, multi-page parse, headers, packets, CRC
 ```
