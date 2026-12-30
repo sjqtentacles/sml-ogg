@@ -125,5 +125,73 @@ structure Tests = struct
     val () = checkBool "checkCrc accepts valid page" (true, O.checkCrc goodPage)
     val () = checkBool "checkCrc rejects original (crc=0) page"
                (false, O.checkCrc (hd (O.segment zeroedVec)))
+
+    fun vec l = Word8Vector.fromList (List.map w l)
+    fun nPages l = List.length (O.segment (vec l))
+    val good = mkPage ([4], "WXYZ")
+
+    val () = section "truncated input"
+    val () = checkInt "bare capture pattern" (0, nPages [0x4F,0x67,0x67,0x53])
+    val () = checkInt "one byte short of the segment count" (0, nPages (List.take (good, 26)))
+    val () = checkInt "lacing table missing" (0, nPages (List.take (good, 27)))
+    val () = checkInt "last body byte missing" (0, nPages (List.take (good, 31)))
+    val () = checkInt "exactly complete" (1, nPages good)
+    val () = checkInt "good page before a truncated one" (1, nPages (good @ List.take (good, 31)))
+    val () = checkInt "pagesForSerial on truncated input"
+               (1, List.length (O.pagesForSerial (vec (good @ List.take (good, 31))) 0w1))
+
+    val () = section "signed granule position"
+    fun granuleOf bytes =
+      LargeInt.toString (#granulePos (O.parseHeader
+        { header = vec ([0x4F,0x67,0x67,0x53,0,0] @ bytes @ List.tabulate (13, fn _ => 0))
+        , body = vec [] }))
+    val () = checkString "all 0xFF = ~1" ("~1", granuleOf (List.tabulate (8, fn _ => 255)))
+    val () = checkString "largest positive"
+               ("9223372036854775807", granuleOf (List.tabulate (7, fn _ => 255) @ [127]))
+    val () = checkString "most negative"
+               ("~9223372036854775808", granuleOf (List.tabulate (7, fn _ => 0) @ [128]))
+
+    val () = section "packets of interleaved and damaged streams"
+    fun page (serial, seq, flags, laces) =
+      mkPageFull {flags=flags, granule=0, serial=serial, seq=seq, laces=laces,
+                  bodyBytes=List.tabulate (List.foldl op+ 0 laces, fn _ => serial)}
+    fun lens ps =
+      List.map Word8Vector.length (O.packets (O.segment (vec (List.concat ps))))
+    val () = checkIntList "two streams interleaved" ([3,265],
+               lens [page (1,0,2,[255]), page (2,0,2,[3]), page (1,1,1,[10])])
+    val () = checkIntList "both streams open at once" ([256,257],
+               lens [page (1,0,2,[255]), page (2,0,2,[255]), page (2,1,1,[1]), page (1,1,1,[2])])
+    val () = checkIntList "continuation without a beginning" ([5], lens [page (1,0,1,[10,5])])
+    val () = checkIntList "orphan spanning two pages" ([5],
+               lens [page (1,3,1,[255]), page (1,4,1,[10,5])])
+    val () = checkIntList "sequence gap drops the broken packet" ([4,5],
+               lens [page (1,0,2,[4,255]), page (1,2,1,[10,5])])
+    val () = checkIntList "missing continuation flag drops the partial" ([10],
+               lens [page (1,0,2,[255]), page (1,1,0,[10])])
+    val () = checkIntList "page without segments keeps the packet open" ([265],
+               lens [page (1,0,2,[255]), page (1,1,0,[]), page (1,2,1,[10])])
+    val () = checkIntList "incomplete tail still returned" ([3,255],
+               lens [page (1,0,2,[255]), page (2,0,2,[3])])
+
+    val () = section "scan resynchronises after damage"
+    fun fixCrc p =
+      let val c = O.crc (vec p)
+      in List.take (p, 22) @ List.tabulate (4, fn i => byteOfW32 (c, i)) @ List.drop (p, 26) end
+    val ok32 = fixCrc good
+    val badLace = List.take (ok32, 27) @ [40] @ List.drop (ok32, 28)
+    fun scanInts l =
+      let val {pages, skipped} = O.scan (vec l)
+      in (List.map #1 pages, List.concat (List.map (fn (a, b) => [a, b]) skipped)) end
+    fun checkScan name (l, offs, skips) =
+      let val (a, b) = scanInts l
+      in checkIntList (name ^ ": pages") (offs, a)
+       ; checkIntList (name ^ ": skipped") (skips, b) end
+    val () = checkScan "clean" (ok32 @ ok32, [0,32], [])
+    val () = checkScan "corrupt lacing byte" (badLace @ ok32 @ ok32, [32,64], [0,32])
+    val () = checkScan "false capture" ([0x4F,0x67,0x67,0x53] @ ok32, [4], [0,4])
+    val () = checkScan "junk between and truncated tail"
+               (ok32 @ [1,2] @ ok32 @ List.take (ok32, 31), [0,34], [32,2,66,31])
+    val () = checkScan "wrong CRC" (good, [], [0,32])
+    val () = checkScan "empty" ([], [], [])
   in Harness.run () end
 end

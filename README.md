@@ -19,6 +19,7 @@ type header = { version : int, headerType : Word8.word, granulePos : LargeInt.in
 Ogg.capturePattern         (* the 4-byte "OggS" marker *)
 Ogg.segment bytes          (* -> page list (skips junk between captures) *)
 Ogg.pages bytes            (* alias for segment *)
+Ogg.scan bytes             (* CRC-checked: {pages = (offset, page) list, skipped = (offset, length) list} *)
 
 Ogg.parseHeader page       (* -> header (raises Subscript on a truncated header) *)
 Ogg.isContinuation header  (* flag 0x01 *)
@@ -35,9 +36,13 @@ Ogg.checkCrc page          (* recompute with CRC field zeroed and compare *)
 `segment` walks the stream: it finds the next `OggS` page, reads the
 segment-count byte and that many lacing values, sums them to get the body
 length, slices out the `header`/`body`, and continues from the end of the page.
+It stops at a truncated last page. `segment` trusts what it finds; `scan` also
+requires version 0 and a matching CRC, and resynchronises after damaged data.
 `packets` then glues page bodies into logical packets: a lacing value of 255
 continues the current packet into the next segment (and across page
-boundaries), while any value < 255 terminates it.
+boundaries), while any value < 255 terminates it. Each serial number is
+reassembled separately, and a packet that lost a page (sequence gap or missing
+continuation flag) is dropped rather than joined to unrelated bytes.
 
 ```sml
 val pages = Ogg.segment bytes
